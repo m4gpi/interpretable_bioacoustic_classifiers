@@ -84,6 +84,7 @@ class SoundingOutChorus(torch.utils.data.Dataset):
         if scope is not None:
             labels = labels[labels["country"] == scope]
         self.labels = labels.reset_index().pivot(index="file_i", columns="species_name", values="counts").fillna(0.0).astype(bool).astype(int)
+        self.labels["habitat"], self.habitats = self.metadata["habitat"].factorize(sort=True)
         # scope by train / test
         self.train_idx = pd.read_parquet(self.base_dir / "train_indices.parquet")
         self.test_idx = pd.read_parquet(self.base_dir / "test_indices.parquet")

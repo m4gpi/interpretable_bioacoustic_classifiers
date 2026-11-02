@@ -126,26 +126,30 @@ class ARPrior(torch.nn.Module):
         latent_dim: int,
         hidden_dim: int,
         num_layers: int = 1,
+        num_tokens: int = 6,
     ) -> None:
         super().__init__()
         self.latent_dim = latent_dim
         self.hidden_dim = hidden_dim
         self.num_layers = num_layers
-        self.init_token = torch.nn.Parameter(torch.randn(1, 1, self.latent_dim))
+        self.init_token = torch.nn.Parameter(torch.randn(num_tokens, 1, self.latent_dim))
         self.rnn = torch.nn.GRU(input_size=latent_dim, num_layers=num_layers, hidden_size=hidden_dim, batch_first=True)
         self.proj = torch.nn.Linear(hidden_dim, 2 * latent_dim)
 
-    def forward(self, z: torch.Tensor) -> torch.Tensor:
-        z_in = torch.cat([self.init_token.expand(z.size(0), 1, -1), z[:, :-1]], dim=1)
+    def forward(self, z: torch.Tensor, y: torch.Tensor | None = None) -> torch.Tensor:
+        # distinct init token for each habitat
+        token_idx = y[:, -1]
+        tokens = self.init_token[token_idx]
+        z_in = torch.cat([tokens, z[:, :-1]], dim=1)
         # maybe needs teacher forcing?
         h, c = self.rnn(z_in)
         p_z = self.proj(h)
         return p_z
 
     @torch.no_grad()
-    def generate(self, num_samples, num_frames: int, noise_sigma: float = 1e-1):
+    def generate(self, num_frames: int, token_idx: torch.Tensor, noise_sigma: float = 1e-1):
         # generate initial sample using token
-        out, h_t = self.rnn(self.init_token.expand(num_samples, 1, -1))
+        out, h_t = self.rnn(self.init_token[token_idx].view(token_idx.size(0), 1, -1))
         mu_p, log_sigma_sq_p = self.proj(out).chunk(2, dim=-1)
         # draw a sample to use as t=0
         z_t = torch.distributions.Normal(mu_p, (0.5 * log_sigma_sq_p).exp()).rsample()
@@ -160,6 +164,19 @@ class ARPrior(torch.nn.Module):
             z_seq.append(z_t)
         z_gen = torch.cat(z_seq, dim=1)
         return z_gen
+
+    def loss(self, q_z: torch.Tensor, p_z: torch.Tensor, y: torch.Tensor | None = None) -> Dict[str, torch.Tensor]:
+        outputs = dict()
+        mu_q, log_sigma_sq_q = q_z.chunk(2, dim=-1)
+        mu_p, log_sigma_sq_p = p_z.chunk(2, dim=-1)
+        var_calibration = log_sigma_sq_q - log_sigma_sq_p
+        var_ratio = (log_sigma_sq_q - log_sigma_sq_p).exp()
+        mean_err = (mu_q - mu_p).pow(2)
+        mean_mismatch = mean_err * (-log_sigma_sq_p).exp()
+        prior_dkl = -1/2 * (1 + var_calibration - var_ratio - mean_mismatch)
+        prior_dkl = prior_dkl.sum(dim=-1).mean()
+        outputs |= dict(prior_dkl=prior_dkl.detach(), mean_err=mean_err.detach().mean(), var_ratio=var_ratio.detach().mean())
+        return prior_dkl, outputs
 
 class TCVAE(L.LightningModule):
     def __init__(
@@ -301,7 +318,7 @@ class TCVAE(L.LightningModule):
             x = self.random_intra_frame_shift(x)
         return x
 
-    def forward(self, x: torch.Tensor, *args: Any, t: int | None = None, **kwargs: Any) -> Dict[str, torch.Tensor]:
+    def forward(self, x: torch.Tensor, *args: Any, y: torch.Tensor | None = None, t: int | None = None, **kwargs: Any) -> Dict[str, torch.Tensor]:
         outputs = {}
         x_framed = self.frame(x, window_length=self.frame_window_length, hop_length=self.frame_window_length)
         outputs |= dict(x=x, x_framed=x_framed)
@@ -313,7 +330,7 @@ class TCVAE(L.LightningModule):
                 mu_z, log_sigma_sq_z = q_z.chunk(2, dim=-1)
                 z = torch.distributions.Normal(mu_z, (0.5 * log_sigma_sq_z).exp()).rsample()
             # predict samples autoregressively
-            p_z = self.prior(z)
+            p_z = self.prior(z, y)
             mu_p, log_sigma_sq_p = p_z.chunk(2, dim=-1)
             z_gen = torch.distributions.Normal(mu_p, (0.5 * log_sigma_sq_p).exp()).rsample()
             # decode prior samples
@@ -442,20 +459,16 @@ class TCVAE(L.LightningModule):
         q_z: torch.Tensor,
         q_z_bar: torch.Tensor | None = None,
         p_z: torch.Tensor | None = None,
+        y: torch.Tensor | None = None,
         **kwargs: Any
     ) -> Dict[str, torch.Tensor]:
         outputs = dict()
         losses = []
         # AR prior
         if self.prior_training:
-            mu_q, log_sigma_sq_q = q_z.chunk(2, dim=-1)
-            mu_p, log_sigma_sq_p = p_z.chunk(2, dim=-1)
-            var_ratio = (log_sigma_sq_q - log_sigma_sq_p).exp()
-            sq_err = (mu_q - mu_p).pow(2) * (-log_sigma_sq_p).exp()
-            prior_dkl = -1/2 * (1 + log_sigma_sq_q - log_sigma_sq_p - var_ratio - sq_err)
-            prior_dkl = prior_dkl.sum(dim=-1).mean()
-            outputs |= dict(prior_dkl=prior_dkl.detach())
+            prior_dkl, loss_outputs = self.prior.loss(q_z, p_z, y)
             losses.append(prior_dkl)
+            outputs |= loss_outputs
         else:
             # batch/sequence mean frame-wise sum reconstruction loss
             sigma_recon = torch.tensor(self.sigma_x, dtype=torch.float32, requires_grad=False, device=x_framed.device)
@@ -603,37 +616,37 @@ class TCVAE(L.LightningModule):
         x_hats = x_hat.squeeze().cpu().numpy()
         mu, _ = q_z.chunk(2, dim=-1)
         mu = mu.cpu().numpy()
-        # for i in range(num_samples):
-        #     if self.prior_training:
-        #         fig, axes = plt.subplots(nrows=3, ncols=2, figsize=figsize, width_ratios=[0.97, 0.03], constrained_layout=True, dpi=dpi)
-        #         x_gens = x_gen.squeeze().cpu().numpy()
-        #         mesh = self.front_end.plot(xs[i].T, ax=axes[0, 0], vmin=x.min(), vmax=x.max())
-        #         mesh = self.front_end.plot(x_hats[i].T, ax=axes[1, 0], vmin=x.min(), vmax=x.max())
-        #         mesh = self.front_end.plot(x_gens[i].T, ax=axes[2, 0], vmin=x.min(), vmax=x.max())
-        #         axes[0, 0].set_title("Original")
-        #         axes[1, 0].set_title("Reconstruction")
-        #         axes[2, 0].set_title("Generated")
-        #         fig.colorbar(mesh, cax=axes[0, 1], orientation="vertical")
-        #         fig.colorbar(mesh, cax=axes[1, 1], orientation="vertical")
-        #         fig.colorbar(mesh, cax=axes[2, 1], orientation="vertical")
-        #         figures.append(("spectrograms", fig))
-        #     else:
-        #         fig, axes = plt.subplots(nrows=3, ncols=2, figsize=figsize, width_ratios=[0.97, 0.03], constrained_layout=True, dpi=dpi)
-        #         mesh = self.front_end.plot(xs[i].T, ax=axes[0, 0], vmin=x.min(), vmax=x.max())
-        #         mesh = self.front_end.plot(x_hats[i].T, ax=axes[1, 0], vmin=x.min(), vmax=x.max())
-        #         axes[0, 0].set_title("Original")
-        #         axes[1, 0].set_title("Reconstruction")
-        #         fig.colorbar(mesh, cax=axes[0, 1], orientation="vertical")
-        #         fig.colorbar(mesh, cax=axes[1, 1], orientation="vertical")
-        #         im = plot_latent_power_spectral_density_heatmap(mu[i], fft_length=mu[i].shape[0], **self.time_series_params, ax=axes[2, 0])
-        #         axes[2, 0].set_title("Latent Power Spectral Density")
-        #         fig.colorbar(im, cax=axes[2, 1], orientation="vertical")
-        #         figures.append(("latent_spectra", fig))
+        for i in range(num_samples):
+            if self.prior_training:
+                fig, axes = plt.subplots(nrows=3, ncols=2, figsize=figsize, width_ratios=[0.97, 0.03], constrained_layout=True, dpi=dpi)
+                x_gens = x_gen.squeeze().cpu().numpy()
+                mesh = self.front_end.plot(xs[i].T, ax=axes[0, 0], vmin=x.min(), vmax=x.max())
+                mesh = self.front_end.plot(x_hats[i].T, ax=axes[1, 0], vmin=x.min(), vmax=x.max())
+                mesh = self.front_end.plot(x_gens[i].T, ax=axes[2, 0], vmin=x.min(), vmax=x.max())
+                axes[0, 0].set_title("Original")
+                axes[1, 0].set_title("Reconstruction")
+                axes[2, 0].set_title("Generated")
+                fig.colorbar(mesh, cax=axes[0, 1], orientation="vertical")
+                fig.colorbar(mesh, cax=axes[1, 1], orientation="vertical")
+                fig.colorbar(mesh, cax=axes[2, 1], orientation="vertical")
+                figures.append(("spectrograms", fig))
+            else:
+                fig, axes = plt.subplots(nrows=3, ncols=2, figsize=figsize, width_ratios=[0.97, 0.03], constrained_layout=True, dpi=dpi)
+                mesh = self.front_end.plot(xs[i].T, ax=axes[0, 0], vmin=x.min(), vmax=x.max())
+                mesh = self.front_end.plot(x_hats[i].T, ax=axes[1, 0], vmin=x.min(), vmax=x.max())
+                axes[0, 0].set_title("Original")
+                axes[1, 0].set_title("Reconstruction")
+                fig.colorbar(mesh, cax=axes[0, 1], orientation="vertical")
+                fig.colorbar(mesh, cax=axes[1, 1], orientation="vertical")
+                im = plot_latent_power_spectral_density_heatmap(mu[i], fft_length=mu[i].shape[0], **self.time_series_params, ax=axes[2, 0])
+                axes[2, 0].set_title("Latent Power Spectral Density")
+                fig.colorbar(im, cax=axes[2, 1], orientation="vertical")
+                figures.append(("latent_spectra", fig))
 
         if self.prior_training and not self.training:
-            z = self.prior.generate(3, 39)
+            z = self.prior.generate(num_frames=39, token_idx=torch.arange(6, device=self.device))
             x_gen = self.decode(z)
-            fig, axes = plt.subplots(nrows=3, ncols=2, figsize=figsize, width_ratios=[0.97, 0.03], constrained_layout=True, dpi=dpi)
+            fig, axes = plt.subplots(nrows=6, ncols=2, figsize=(10, 6), width_ratios=[0.97, 0.03], constrained_layout=True, dpi=dpi)
             x_gen = x_gen.squeeze().cpu().numpy()
             for x_g, axs in zip(x_gen, axes):
                 ax1, ax2 = axs
