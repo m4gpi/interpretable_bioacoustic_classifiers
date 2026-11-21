@@ -4,6 +4,7 @@ import functools
 from dataclasses import dataclass
 from collections.abc import Callable
 from dataclasses import dataclass
+from torch.nn import functional as F
 from enum import Enum
 from torch import nn
 from torch import Tensor
@@ -72,18 +73,74 @@ class MaxAvgConvPool2d(torch.nn.Module):
         x = torch.stack([self.avg_pool(x), self.max_pool(x)], dim=-3)
         return self.conv(x.flatten(end_dim=1)).unflatten(0, (x.size(0), x.size(1))).squeeze(-3)
 
-class CircularReflectiveConv2d(torch.nn.Conv2d):
-    def __init__(self, *args, **kwargs) -> None:
-        kwargs["padding_mode"] = "zeros"
-        kwargs["padding"] = "valid"
-        super().__init__(*args, **kwargs)
+class TimeFreqConv2d(torch.nn.Conv2d):
+    def __init__(
+        self,
+        *args: Any,
+        padding: int | Tuple[int, int] = 0,
+        padding_mode: str | Tuple[str, str] = "zeros",
+        **kwargs: Any,
+    ) -> None:
+        self._padding = padding
+        self._padding_mode = padding_mode
+        if isinstance(self._padding, int):
+            self._padding = (self._padding, self._padding)
+        if isinstance(self._padding_mode, str):
+            self._padding_mode = (self._padding_mode, self._padding_mode)
+        self.time_pad = self._padding[0]
+        self.freq_pad = self._padding[1]
+        self.time_padding_mode = self._padding_mode[0]
+        self.freq_padding_mode = self._padding_mode[1]
+        super().__init__(*args, padding=0, padding_mode="zeros", **kwargs)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        k_i, k_j = self.kernel_size
-        p_i, p_j = (k_i - 1) // 2, (k_j - 1) // 2
-        x = torch.cat([x[:, :, -p_i:], x, x[:, :, :p_i]], dim=-1)
-        x = torch.cat([x[:, 1:p_j+1].flip(dims=[-2]), x, x[:, -p_j-1:-1].flip(dims=[-2])], dim=-2)
-        return super().forward(x)
+        # HACK for >4D tensor (N, F, C, H, W) -> (N*F, C, H, W)
+        shape = x.shape
+        if len(shape) > 4:
+            x = x.flatten(end_dim=-4)
+        # apply padding separately for each axis
+        x = self._apply_padding(x, self.freq_pad, padding_mode=self.freq_padding_mode, axis=-1)
+        x = self._apply_padding(x, self.time_pad, padding_mode=self.time_padding_mode, axis=-2)
+        # reverse HACK
+        x = super().forward(x)
+        if len(shape) > 4:
+            x = x.unflatten(0, shape[:-3])
+        return x
+
+    @staticmethod
+    def _apply_padding(
+        x: torch.Tensor,
+        padding: int,
+        padding_mode: str,
+        axis: int,
+    ) -> torch.Tensor:
+        if padding == 0:
+            return x
+        pad = [0, 0, 0, 0]
+        if axis == -1:
+            pad[0] = padding
+            pad[1] = padding
+        elif axis == -2:
+            pad[2] = padding
+            pad[3] = padding
+        else:
+            raise ValueError(f"Unsupported axis: {axis}")
+        if padding_mode == "zeros":
+            return F.pad(x, pad, mode="constant", value=0)
+        return F.pad(x, pad, mode=padding_mode)
+
+#     @staticmethod
+#     def _apply_padding(x, padding: int, padding_mode: str, axis: int):
+#         pad = torch.zeros(2, 2, dtype=int)
+#         pad[axis] = padding
+#         pad_args = tuple(pad.flatten().flip(dims=[0]).tolist())
+#         pad_kwargs = dict()
+#         if padding_mode == "zeros":
+#             pad_kwargs["value"] = 0
+#             pad_kwargs["mode"] = "constant"
+#         else:
+#             pad_kwargs["mode"] = padding_mode
+#         return F.pad(x, pad_args, **pad_kwargs)
 
 class ResidualConv2d(nn.Module):
     def __init__(
@@ -97,11 +154,11 @@ class ResidualConv2d(nn.Module):
     ) -> None:
         super().__init__()
         self.block = nn.Sequential(
-            nn.Conv2d(in_channels, out_channels, kernel_size=3, padding=1, bias=False, padding_mode=padding_mode),
+            TimeFreqConv2d(in_channels, out_channels, kernel_size=3, padding=1, bias=False, padding_mode=padding_mode),
             norm.init(out_channels),
             activation.init(),
             nn.Dropout(dropout_prob),
-            nn.Conv2d(out_channels, out_channels, kernel_size=3, padding=1, bias=False, padding_mode=padding_mode),
+            TimeFreqConv2d(out_channels, out_channels, kernel_size=3, padding=1, bias=False, padding_mode=padding_mode),
         )
         self.shortcut = nn.Identity() if in_channels == out_channels else nn.Sequential(
             nn.Conv2d(in_channels, out_channels, kernel_size=1, bias=False),
@@ -208,10 +265,10 @@ class CNNFeatureEncoder(ResidualCNN):
         self.in_channels = in_channels
         out_channels = self.block_sizes[0] * self.block_width
         pre_process = nn.Sequential(
-            torch.nn.Conv2d(in_channels, out_channels, kernel_size=5, padding=2, padding_mode=self.padding_mode),
+            TimeFreqConv2d(in_channels, out_channels, kernel_size=5, padding=2, padding_mode=self.padding_mode),
             NormType[self.norm_type].init(out_channels),
             Activation[self.activation].init(),
-            torch.nn.Conv2d(out_channels, out_channels * 2, kernel_size=(2, 1), stride=(2, 1), padding_mode=self.padding_mode),
+            torch.nn.Conv2d(out_channels, out_channels * 2, kernel_size=(2, 1), stride=(2, 1)),
             torch.nn.Conv2d(out_channels * 2, out_channels, kernel_size=1),
         )
         torch.nn.init.trunc_normal_(pre_process[0].weight, std=entrypoint_weight_std)
@@ -278,7 +335,7 @@ class CNNFeatureDecoder(ResidualCNN):
             torch.nn.ConvTranspose2d(in_channels * 2, in_channels, kernel_size=(2, 1), stride=(2, 1)),
             NormType[self.norm_type].init(in_channels),
             Activation[self.activation].init(),
-            torch.nn.Conv2d(in_channels, out_channels, kernel_size=5, padding=2, padding_mode=self.padding_mode),
+            TimeFreqConv2d(in_channels, out_channels, kernel_size=5, padding=2, padding_mode=self.padding_mode),
         )
         self.blocks.append(post_process)
 
