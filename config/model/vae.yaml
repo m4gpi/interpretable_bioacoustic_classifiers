@@ -2,6 +2,8 @@ _target_: src.core.models.vae.VAE
 latent_dim: 128
 frequency_dim: 64
 frame_window_length: 192
+frame_enc_depth: 5
+frame_dec_depth: 4
 frame_padding_mode: circular
 beta: 1.0
 sigma_x: 0.2
@@ -32,7 +34,7 @@ feature_encoder:
   block_width: 4
   block_depth: 3
   block_resample: [CONV_DOWN, CONV_DOWN, CONV_DOWN, CONV_DOWN]
-  padding_mode: circular
+  padding_mode: [circular, replicate]
   activation: LEAK
   norm_type: LN
   dropout_prob: 0.2
@@ -59,7 +61,7 @@ feature_decoder:
   block_width: 4
   block_depth: 3
   block_resample: [CONV_UP, CONV_UP, CONV_UP, CONV_UP]
-  padding_mode: circular
+  padding_mode: [circular, replicate]
   activation: LEAK
   norm_type: LN
   dropout_prob: 0.0

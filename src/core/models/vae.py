@@ -34,6 +34,8 @@ class VAE(L.LightningModule):
         latent_dim: int = 128,
         frequency_dim: int = 64,
         frame_window_length: int = 192,
+        frame_enc_depth: int = 5,
+        frame_dec_depth: int = 4,
         frame_padding_mode: int = "circular",
         beta: float = 1.0,
         sigma_x: float = 0.2,
@@ -52,6 +54,8 @@ class VAE(L.LightningModule):
         self.latent_dim = latent_dim
         self.frequency_dim = frequency_dim
         self.frame_window_length = frame_window_length
+        self.frame_enc_depth = frame_enc_depth
+        self.frame_dec_depth = frame_dec_depth
         self.frame_padding_mode = frame_padding_mode
         self.beta = beta
         self.sigma_x = sigma_x
@@ -77,10 +81,10 @@ class VAE(L.LightningModule):
         return T.center_crop(x, [(x.size(-2) - (x.size(-2) % self.frame_window_length)), x.size(-1)])
 
     def forward(self, x: torch.Tensor, *args: Any, **kwargs: Any) -> Dict[str, torch.Tensor]:
-        q_z, *_ = self.encode(x)
+        q_z, *_ = self.encode(x, self.frame_enc_depth)
         mu_x, log_sigma_sq_x = q_z.chunk(2, dim=-1)
         z = torch.distributions.Normal(mu_x, (0.5 * log_sigma_sq_x).exp()).rsample()
-        x_hat = self.decode(z).view(*x.size())
+        x_hat = self.decode(z, self.frame_dec_depth).view(*x.size())
         x_framed = self.frame(x, window_length=self.frame_window_length, hop_length=self.frame_window_length)
         x_hat_framed = self.frame(x_hat, window_length=self.frame_window_length, hop_length=self.frame_window_length)
         return dict(x=x, x_framed=x_framed, x_hat=x_hat, x_hat_framed=x_hat_framed, q_z=q_z)
@@ -88,12 +92,24 @@ class VAE(L.LightningModule):
     def predict(self, x: torch.Tensor, *args: Any, **kwargs: Any) -> Dict[str, torch.Tensor]:
         return self.forward(x, *args, **kwargs)
 
-    def encode(self, x: torch.Tensor, hop_length: int | None = None) -> Tuple[torch.Tensor]:
-        x, *_ = self.feature_encoder(x)
-        window_length = self.frame_window_length // 2**(self.feature_encoder.num_layers)
-        hop_length = (hop_length or self.frame_window_length) // 2**(self.feature_encoder.num_layers)
-        x = self.frame(x, window_length=window_length, hop_length=hop_length, padding_mode=self.frame_padding_mode)
-        q_z = self.content_encoder(x.flatten(end_dim=1)).unflatten(dim=0, sizes=(x.size(0), x.size(1)))
+    def encode(self, x: torch.Tensor, frame_depth: int = -1, hop_length: int | None = None) -> Tuple[torch.Tensor]:
+        bs = x.size(0)
+        frame_depth = len(self.feature_encoder.blocks) if frame_depth == -1 else frame_depth
+        frame_params = dict(window_length=self.frame_window_length // 2**frame_depth, hop_length=(hop_length or self.frame_window_length) // 2**frame_depth, padding_mode=self.frame_padding_mode)
+        # CNN encode
+        for i, block in enumerate(self.feature_encoder.blocks):
+            # apply framing at selected depth
+            if frame_depth == i:
+                x = self.frame(x, **frame_params).flatten(end_dim=-4)
+            x = block(x)
+        # frame at maximum depth
+        if frame_depth == len(self.feature_encoder.blocks):
+            x = self.frame(x, **frame_params).flatten(end_dim=-4)
+        # MLP encode
+        q_z = self.content_encoder(x)
+        # unpack frames
+        q_z = q_z.unflatten(dim=0, sizes=(bs, -1))
+        # lower-bound posterior variances
         if self.sigma_z_min is not None:
             mu_z, log_sigma_sq_z = q_z.chunk(2, dim=-1)
             sigma_latent = torch.tensor(self.sigma_z_min, dtype=torch.float32, requires_grad=False, device=mu_z.device)
@@ -101,13 +117,18 @@ class VAE(L.LightningModule):
             q_z = torch.cat([mu_z, log_sigma_sq_z], dim=-1)
         return q_z,
 
-    def decode(self, z: torch.Tensor) -> torch.Tensor:
-        bs, seq, *other_dims = z.size()
-        U = self.content_decoder(z.flatten(end_dim=1))
+    def decode(self, z: torch.Tensor, frame_depth: int, *args: Any, **kwargs: Any) -> torch.Tensor:
+        bs, seq, ld = z.size()
+        frame_depth = len(self.feature_decoder.blocks) if frame_depth == -1 else frame_depth
+        U = self.content_decoder(z.flatten(end_dim=-2))
         for i, block in enumerate(self.feature_decoder.blocks):
-            if i == len(self.feature_decoder.blocks) - 1:
-                U = U.unflatten(0, (bs, seq)).transpose(1, 2).flatten(start_dim=2, end_dim=3)
+            if i == frame_depth:
+                U = U.unflatten(0, (bs, seq))
+                U = U.transpose(1, 2).flatten(start_dim=2, end_dim=3)
             U = block(U)
+        if frame_depth == len(self.feature_decoder.blocks):
+            U = U.unflatten(0, (bs, seq))
+            U = U.transpose(1, 2).flatten(start_dim=2, end_dim=3)
         return U
 
     @staticmethod
