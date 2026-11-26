@@ -30,7 +30,7 @@ def main(results_dir, left: str, right: str):
     scores["model"] = scores["run"].map(model_map)
 
     print(f"{left} vs {right}\n")
-    for scope in ["SO_UK", "SO_EC", "RFCX_bird"]:
+    for scope in ["SO_UK", "SO_EC", "RFCX_bird", "RFCX_frog"]:
         left_scores = scores.loc[(scores.model == left) & (scores.scope == scope)].groupby("species_name")[["AP", "auROC", ]].mean()
         right_scores = scores.loc[(scores.model == right) & (scores.scope == scope)].groupby("species_name")[["AP", "auROC"]].mean()
         species = list(set(left_scores.index).intersection(set(right_scores.index)))

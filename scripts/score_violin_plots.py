@@ -37,27 +37,42 @@ def main(
     df = pd.read_parquet(results_dir / "test_scores.parquet")
 
     # switch around colours for consistency across the paper
-    palette = list(sns.color_palette("colorblind", 5))
-    palette = [palette[0], palette[4], palette[1], palette[2]]
-    hue_order = ["BirdNET V2.4 (OOB)", "BirdNET V2.4 (FT)", "VAE", "SIVAE"]
+    palette = list(sns.color_palette("colorblind", 6))
+    hues = {
+        "EAIs": darken_color(palette[5], 0.8),
+        "EAIs (Occlusions only)": lighten_color(palette[5], 0.6),
+        "BirdNET V2.4 (OOB)": darken_color(palette[0], 0.8),
+        "BirdNET V2.4 (OOB) (Occlusions only)": lighten_color(palette[0], 0.6),
+        "BirdNET V2.4 (FT)": darken_color(palette[4], 0.8),
+        "BirdNET V2.4 (FT) (Occlusions only)": lighten_color(palette[4], 0.6),
+        "VAE": darken_color(palette[1], 0.8),
+        "VAE (Occlusions only)": lighten_color(palette[1], 0.6),
+        # "SIVAE": darken_color(palette[2], 0.8),
+        # "SIVAE (Occlusions only)": lighten_color(palette[2], 0.6),
+    }
+    hue_order = [k for k in hues.keys() if "Occlusions" not in k]
+    palette = [v for k, v in hues.items() if "Occlusions" not in k]
 
     model_map = {
         "birdnet_native": "BirdNET V2.4 (OOB)",
         "birdnet_8": "BirdNET V2.4 (FT)",
         "birdnet_16": "BirdNET V2.4 (FT)",
         "birdnet_24": "BirdNET V2.4 (FT)",
-        "just-drum": "SIVAE",
-        "dynamic-malta": "SIVAE",
-        "daring-system": "SIVAE",
-        "earthy-virgo": "SIVAE",
-        "part-armor": "SIVAE",
-        "secluded-montana": "SIVAE",
+        "acoustic_indices_8": "EAIs",
+        "acoustic_indices_16": "EAIs",
+        "acoustic_indices_24": "EAIs",
         "lumpy-gibson": "VAE",
         "slow-partner": "VAE",
         "unique-tiger": "VAE",
         "jumpy-engine": "VAE",
         "quaint-pilot": "VAE",
         "numb-chef": "VAE",
+        # "just-drum": "SIVAE",
+        # "dynamic-malta": "SIVAE",
+        # "daring-system": "SIVAE",
+        # "earthy-virgo": "SIVAE",
+        # "part-armor": "SIVAE",
+        # "secluded-montana": "SIVAE",
     }
 
     # ---- SO ---- #
@@ -67,16 +82,6 @@ def main(
 
     plot_params = {}
     if occlusions_path is not None:
-        # name_map = {
-        #     "birdnet": "BirdNET V2.4",
-        #     "birdnet_occ": "BirdNET V2.4 (Occlusions only)",
-        #     "base_vae": "VAE",
-        #     "base_vae_occ": "VAE (Occlusions only)",
-        #     "nifti_vae": "SIVAE",
-        #     "nifti_vae_occ": "SIVAE (Occlusions only)",
-        #     # "smooth_nifti_vae": "TSSIVAE",
-        #     # "smooth_nifti_vae_occ": "TSSIVAE (Occlusions only)",
-        # }
         probs_df = pd.read_parquet(results_dir / "test_results.parquet")
         occ_df = (
             probs_df[probs_df.file_i.isin(pd.read_csv(occlusions_path)["file_i"]) & (probs_df["scope"].isin(["SO_EC", "SO_UK"]))]
@@ -89,12 +94,12 @@ def main(
         occ_df["model_class"] = occ_df["model_class"] + " (Occlusions only)"
         occ_df["dataset_name"] = occ_df["scope"].str.replace("_", " ")
         so_df = pd.concat([so_df, occ_df])
-        palette = np.stack([(darken_color(color, 0.8), lighten_color(color, 0.6)) for color in palette]).reshape(8, 3).tolist()
         plot_params["split"] = True
-        hue_order = ["BirdNET V2.4 (OOB)", "BirdNET V2.4 (OOB) (Occlusions only)", "BirdNET V2.4 (FT)", "BirdNET V2.4 (FT) (Occlusions only)", "VAE", "VAE (Occlusions only)", "SIVAE", "SIVAE (Occlusions only)"]
+        hue_order = [k for k in hues.keys()]
+        palette = [v for k, v in hues.items()]
 
     so_df = so_df.reset_index()
-    fig, (ax1, ax2, ax3, ax4) = plt.subplots(nrows=4, ncols=1, figsize=(8.1, 6), constrained_layout=True)
+    fig, (ax1, ax2, ax3, ax4) = plt.subplots(nrows=4, ncols=1, figsize=(10, 6), constrained_layout=True)
 
     sns.violinplot(
         data=so_df,
@@ -107,11 +112,13 @@ def main(
         cut=0,
         common_norm=True,
         density_norm="area",
-        gap=.1,
+        dodge=True,
+        # gap=.1,
         bw_adjust=0.75,
         legend=True,
         ax=ax1,
         width=0.9,
+        inner="quart",
     )
     ax1.margins(y=0.00)
     ax1.set_yticks(np.arange(0.0, 1.1, 0.2))
@@ -131,11 +138,12 @@ def main(
         cut=0,
         common_norm=True,
         density_norm="area",
-        gap=.1,
+        dodge=True,
         bw_adjust=0.75,
         ax=ax2,
         legend=False,
         width=0.9,
+        inner="quart",
     )
     ax2.set_yticks(np.arange(0.0, 1.1, 0.2))
     ax2.set_ylim([0.0, 1.0])
@@ -144,13 +152,11 @@ def main(
 
     handles, labels = ax1.get_legend_handles_labels()
     ax1.legend_.remove()
-    ax1.legend(handles, list(map(flatten_label, labels)), loc="lower center", bbox_to_anchor=(0.5, 1.1), ncols=4, title="")
+    ax1.legend(handles, list(map(flatten_label, labels)), loc="lower center", bbox_to_anchor=(0.5, 1.1), ncols=len(hue_order) // 2, title="")
 
     rfcx_df = df[df["dataset_name"].isin(['RFCX bird', 'RFCX frog'])]
-    # fig, (ax1, ax2) = plt.subplots(nrows=2, ncols=1, figsize=(8.1, 4), constrained_layout=True)
-    palette = list(sns.color_palette("colorblind", 5))
-    palette = [darken_color(palette[0], 0.8), darken_color(palette[4], 0.8),darken_color(palette[1], 0.8), darken_color(palette[2], 0.8)]
-    hue_order = ["BirdNET V2.4 (OOB)", "BirdNET V2.4 (FT)", "VAE", "SIVAE"]
+    hue_order = [k for k in hues.keys() if "Occlusions" not in k]
+    palette = [v for k, v in hues.items() if "Occlusions" not in k]
 
     sns.violinplot(
         data=rfcx_df,
@@ -162,11 +168,12 @@ def main(
         cut=0,
         common_norm=True,
         density_norm="area",
-        gap=.1,
+        dodge=True,
         bw_adjust=0.75,
         legend=False,
         ax=ax3,
         width=0.9,
+        inner="quart",
     )
     ax3.margins(y=0.00)
     ax3.set_yticks(np.arange(0.0, 1.1, 0.2))
@@ -185,11 +192,12 @@ def main(
         cut=0,
         common_norm=True,
         density_norm="area",
-        gap=.1,
+        dodge=True,
         bw_adjust=0.75,
         ax=ax4,
         legend=False,
         width=0.9,
+        inner="quart",
     )
     ax4.set_yticks(np.arange(0.0, 1.1, 0.2))
     ax4.set_ylim([0.0, 1.0])
