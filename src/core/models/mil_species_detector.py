@@ -62,6 +62,9 @@ class MultiLabelLogisticRegression(torch.nn.Module):
     def get_weights(self):
         return self.weight
 
+    def get_bias(self):
+        return self.bias
+
 class MultiLabelBayesianLogisticRegression(torch.nn.Module):
     def __init__(self, num_features: int, num_targets: int) -> None:
         super().__init__()
@@ -93,6 +96,9 @@ class MultiLabelBayesianLogisticRegression(torch.nn.Module):
 
     def get_weights(self):
         return self.weight_mu
+
+    def get_bias(self):
+        return self.bias_mu
 
 class GatedAttention(torch.nn.Module):
     def __init__(self, in_features: int, hidden_dim: int, out_features: int, num_targets: int) -> None:
@@ -160,6 +166,10 @@ class MILSpeciesDetector(L.LightningModule):
         weights = self.classifiers.get_weights()
         return weights[self.target_names.index(species_name)]
 
+    def species_bias(self, species_name: str) -> torch.Tensor:
+        bias = self.classifiers.get_bias()
+        return bias[self.target_names.index(species_name)]
+
     def attention_weights(self, x: torch.Tensor, species_name: str) -> torch.Tensor:
         return self.attention(x, self.target_names.index(species_name))
 
@@ -218,7 +228,7 @@ class MILSpeciesDetector(L.LightningModule):
 
     def loss(self, y: torch.Tensor, y_probs: torch.Tensor, samples_per_class: torch.Tensor, epsilon: float = 1e-6, **kwargs: Any) -> Dict[str, torch.Tensor]:
         outputs = TensorDict()
-        # first take the mean over VAE posterior samples
+        # integrate over VAE posterior samples
         y_probs = y_probs.mean(dim=1)
         # batch mean over log probabilities weighted by positive class frequency
         cel = metrics.class_balanced_binary_cross_entropy(y, y_probs, samples_per_class=samples_per_class, **self.cel_params).mean(dim=0)
@@ -258,13 +268,30 @@ class MILSpeciesDetector(L.LightningModule):
         self,
         y: torch.Tensor,
         y_probs: torch.Tensor,
+        y_t_probs: torch.Tensor,
+        attn_w: torch.Tensor,
         s: torch.Tensor,
+        mu_a: torch.Tensor | None = None,
+        sigma_sq_a: torch.Tensor | None = None,
         **kwargs: Any
     ) -> pd.DataFrame:
-        s = s.unsqueeze(1).expand(-1, self.target_names_enc.size(0))
-        species_i = torch.arange(self.target_names_enc.size(0), device=y_probs.device).unsqueeze(0).expand(y_probs.size(0), -1)
-        data = torch.stack([s.ravel(), species_i.ravel(), y.ravel(), y_probs.ravel()], dim=1)
-        return data
+        s = s.view(-1, 1, 1, 1).expand(-1, *y_t_probs.shape[1:])
+        species_i = torch.arange(self.target_names_enc.size(0), device=y_probs.device).unsqueeze(0).expand(y_probs.size(0), *y_t_probs.shape[1:])
+        seq_idx = torch.arange(y_t_probs.size(2), device=y_probs.device).view(1, 1, -1, 1).expand(y_t_probs.size(0), y_t_probs.size(1), -1, y_t_probs.size(3))
+        y = y.view(y.size(0), 1, 1, y.size(1)).expand(-1, y_t_probs.size(1), y_t_probs.size(2), -1)
+        columns = ["file_i", "species_i", "timestep", "y", "y_probs", "attn_w"]
+        types = [int, int, int, float, float, float]
+        data = [s.ravel(), species_i.ravel(), seq_idx.ravel(), y.ravel(), y_t_probs.ravel(), attn_w.ravel()]
+        if mu_a is not None:
+            data.append(mu_a.ravel())
+            data.append(sigma_sq_a.ravel())
+            columns.append("mu_a")
+            columns.append("sigma_sq_a")
+            types.append(float)
+            types.append(float)
+        df = pd.DataFrame(torch.stack(data, dim=1).cpu(), columns=columns).astype(dict(zip(columns, types)))
+        df["species_name"] = df["species_i"].map(lambda i: self.target_names[int(i)])
+        return df
 
     @property
     def cel_params(self):
@@ -334,7 +361,8 @@ class MILSpeciesDetector(L.LightningModule):
     @torch.no_grad()
     def predict_step(self, batch: Batch, batch_idx: int, dataloader_idx: int = 0, **kwargs: Any) -> Dict[str, torch.Tensor]:
         loss_outputs, step_outputs = self.step(batch, batch_idx)
-        return loss_outputs | step_outputs
+        predictions = self.predict(**step_outputs)
+        return predictions
 
     def configure_optimizers(self) -> torch.optim.Optimizer:
         optim_groups = zip([self.clf_learning_rate, self.attn_learning_rate], [self.classifiers.parameters(), self.attention.parameters()])

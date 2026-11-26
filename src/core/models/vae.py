@@ -133,8 +133,10 @@ class VAE(L.LightningModule):
 
     @staticmethod
     def frame(x: Tensor, window_length: int, hop_length: int | None = None, padding_mode: str = "circular") -> Tensor:
+        if x.size(-2) == window_length:
+            return x.unsqueeze(1)
         if hop_length != window_length:
-            return frame(x, window_length=window_length, hop_length=hop_length) if x.size(-2) > window_length else x.unsqueeze(1)
+            return frame(x, window_length=window_length, hop_length=hop_length)
         return x.view(x.size(0), x.size(1), x.size(2) // window_length, window_length, x.size(3)).transpose(1, 2)
 
     def loss(
