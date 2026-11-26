@@ -2,6 +2,8 @@ _target_: src.core.models.tcvae.TCVAE
 latent_dim: 128
 frequency_dim: 64
 frame_window_length: 192
+frame_enc_depth: 1
+frame_dec_depth: 4
 frame_padding_mode: circular
 sigma_x: 0.5
 sigma_z_min: 1.e-5
