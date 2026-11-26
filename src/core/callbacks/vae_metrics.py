@@ -18,15 +18,23 @@ class VAEMetrics(L.Callback):
         self.model_name = model_name
         self.dataset_name = dataset_name.split(".")[-1]
         self.save_path = pathlib.Path(save_path)
+        self.data = []
 
-    def on_test_start(
-        self,
-        trainer: L.Trainer,
-        pl_module: L.LightningModule,
-    ) -> None:
+    def on_test_start(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
         self.save_path.parent.mkdir(exist_ok=True, parents=True)
 
-    def on_test_batch_end(
+    def on_predict_start(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
+        self.save_path.parent.mkdir(exist_ok=True, parents=True)
+
+    def on_test_batch_end(self, *args: Any, **kwargs: Any) -> None:
+        df = self._on_batch_end(*args, **kwargs)
+        self.data.append(df)
+
+    def on_predict_batch_end(self, *args: Any, **kwargs: Any) -> None:
+        df = self._on_batch_end(*args, **kwargs)
+        self.data.append(df)
+
+    def _on_batch_end(
         self,
         trainer: L.Trainer,
         pl_module: L.LightningModule,
@@ -50,7 +58,7 @@ class VAEMetrics(L.Callback):
         dkl = dkl.sum(dim=-1)
         # frame-wise full elbo
         sigma_recon = torch.tensor(pl_module.sigma_x, dtype=torch.float32, device=x_framed.device)
-        nll = (1/2 * (2 * sigma_recon.log() + ((x_framed - x_hat_framed) / sigma_recon).pow(2))).flatten(start_dim=-3).sum(dim=-1).mean()
+        nll = (1/2 * (2 * sigma_recon.log() + ((x_framed - x_hat_framed) / sigma_recon).pow(2))).flatten(start_dim=-3).sum(dim=-1)
         elbo = nll + dkl
         # calculate timestamps
         # TODO: move to front-end
@@ -66,7 +74,7 @@ class VAEMetrics(L.Callback):
             # t_start_samples=int, t_end_samples=int,
             # t_start_seconds=float, t_end_seconds=float,
         )
-        feat_column_types = dict(mae=float, mse=float, dkl=float, dkl_norm=float, elbo=float)
+        feat_column_types = dict(mae=float, mse=float, nll=float, dkl=float, dkl_norm=float, elbo=float)
         column_types = (ref_column_types | feat_column_types)
         df = pd.DataFrame(
             data=dict(zip(column_types.keys(), [
@@ -75,6 +83,7 @@ class VAEMetrics(L.Callback):
                 # seq_start_seconds, seq_end_seconds,
                 mae.flatten(end_dim=1).cpu(),
                 mse.flatten(end_dim=1).cpu(),
+                nll.flatten(end_dim=1).cpu(),
                 dkl.flatten(end_dim=1).cpu(),
                 dkl_norm.flatten(end_dim=1).cpu(),
                 elbo.flatten(end_dim=1).cpu(),
@@ -87,9 +96,15 @@ class VAEMetrics(L.Callback):
         df["latent_dim"] = pl_module.latent_dim
         df["sigma_x"] = pl_module.sigma_x
         df["learning_rate"] = pl_module.learning_rate
-        self.data.append(df)
+        return df
 
-    def on_test_end(
+    def on_test_end(self, *args: Any, **kwargs: Any) -> None:
+        self._on_end(*args, **kwargs)
+
+    def on_predict_end(self, *args: Any, **kwargs: Any) -> None:
+        self._on_end(*args, **kwargs)
+
+    def _on_end(
         self,
         trainer: L.Trainer,
         pl_module: L.LightningModule,

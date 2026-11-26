@@ -7,6 +7,7 @@ defaults:
   - override /logger: wandb
 
 version: v4
+expt_name: vae_evaluation
 
 trainer:
   max_steps: 180_000
@@ -17,7 +18,7 @@ trainer:
 callbacks:
   primary_model_checkpoint:
     _target_: lightning.pytorch.callbacks.ModelCheckpoint
-    dirpath: ${paths.checkpoint_dir}/${version}/vae/${run_id}
+    dirpath: ${paths.checkpoint_dir}/${version}/${expt_name}/${run_id}
     filename: '{step}'
     every_n_train_steps: 20_000
     save_top_k: -1
@@ -32,11 +33,11 @@ callbacks:
     _target_: src.core.callbacks.vae_metrics.VAEMetrics
     model_name: ${run_id}
     dataset_name: ${data._target_}
-    save_path: ${paths.results_dir}/${version}/vae_evaluation/metrics.parquet
+    save_path: ${paths.results_dir}/${expt_name}/metrics.parquet/${run_id}.parquet
   vae_embeddings:
     _target_: src.core.callbacks.vae_embeddings.VAEEmbeddings
     frame_hop_length: 96
-    save_path: ${paths.results_dir}
+    save_path: ${paths.data_dir}/soundscape_vae_embeddings/${run_id}
 
 logger:
   wandb:

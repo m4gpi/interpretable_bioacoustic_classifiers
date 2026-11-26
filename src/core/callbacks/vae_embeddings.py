@@ -65,7 +65,7 @@ class VAEEmbeddings(L.Callback):
         train_embeddings_df.to_parquet(self.train_save_path / "features.parquet")
         log.info(f"Train embeddings saved to {(self.train_save_path  / 'features.parquet').resolve()}")
         val_embeddings_df.to_parquet(self.val_save_path / "features.parquet")
-        log.info(f"Train embeddings saved to {(self.val_save_path  / 'features.parquet').resolve()}")
+        log.info(f"Val embeddings saved to {(self.val_save_path  / 'features.parquet').resolve()}")
         test_embeddings_df.to_parquet(self.test_save_path / "features.parquet")
         log.info(f"Test embeddings saved to {(self.test_save_path / 'features.parquet').resolve()}")
 
@@ -76,7 +76,7 @@ class VAEEmbeddings(L.Callback):
         train_labels_df.to_parquet(self.train_save_path / "labels.parquet")
         log.info(f"Train labels saved to {(self.train_save_path / 'labels.parquet').resolve()}")
         val_labels_df.to_parquet(self.val_save_path / "labels.parquet")
-        log.info(f"Train labels saved to {(self.train_save_path / 'labels.parquet').resolve()}")
+        log.info(f"Val labels saved to {(self.val_save_path / 'labels.parquet').resolve()}")
         test_labels_df.to_parquet(self.test_save_path / "labels.parquet")
         log.info(f"Test labels saved to {(self.test_save_path / 'labels.parquet').resolve() }")
 

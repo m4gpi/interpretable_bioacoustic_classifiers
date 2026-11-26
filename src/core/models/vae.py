@@ -75,10 +75,23 @@ class VAE(L.LightningModule):
         self.feature_decoder = hydra.utils.instantiate(feature_decoder)
         self.content_decoder = hydra.utils.instantiate(content_decoder)
 
+    def random_intra_frame_shift(self, x: torch.Tensor) -> torch.Tensor:
+        bs, _, ts, fq = x.shape
+        l = ts - self.frame_window_length
+        offset = torch.randint(low=0, high=self.frame_window_length, size=(bs,), device=x.device)
+        idx = offset.unsqueeze(1) + torch.arange(l, device=x.device)
+        batch_idx = torch.arange(bs, device=x.device).unsqueeze(1)
+        x = x[batch_idx, 0, idx, :].unsqueeze(1)
+        return x
+
     def pre_process(self, wav: torch.Tensor) -> torch.Tensor:
         x = self.front_end(wav)
         x = x.transpose(-1, -2) # transpose time to inner axis
-        return T.center_crop(x, [(x.size(-2) - (x.size(-2) % self.frame_window_length)), x.size(-1)])
+        x = T.center_crop(x, [(x.size(-2) - (x.size(-2) % self.frame_window_length)), x.size(-1)])
+        # apply a random temporal offset from the left and shorten the sequence by 1 frame during training
+        if self.training and np.random.choice([0, 1], p=[0.25, 0.75]):
+            x = self.random_intra_frame_shift(x)
+        return x
 
     def forward(self, x: torch.Tensor, *args: Any, **kwargs: Any) -> Dict[str, torch.Tensor]:
         q_z, *_ = self.encode(x, self.frame_enc_depth)
