@@ -278,10 +278,11 @@ class MILSpeciesDetector(L.LightningModule):
         s = s.view(-1, 1, 1, 1).expand(-1, *y_t_probs.shape[1:])
         species_i = torch.arange(self.target_names_enc.size(0), device=y_probs.device).unsqueeze(0).expand(y_probs.size(0), *y_t_probs.shape[1:])
         seq_idx = torch.arange(y_t_probs.size(2), device=y_probs.device).view(1, 1, -1, 1).expand(y_t_probs.size(0), y_t_probs.size(1), -1, y_t_probs.size(3))
+        y_probs = y_probs.mean(axis=1).view(y.size(0), 1, 1, y.size(1)).expand(-1, y_t_probs.size(1), y_t_probs.size(2), -1)
         y = y.view(y.size(0), 1, 1, y.size(1)).expand(-1, y_t_probs.size(1), y_t_probs.size(2), -1)
-        columns = ["file_i", "species_i", "timestep", "y", "y_probs", "attn_w"]
+        columns = ["file_i", "species_i", "timestep", "y", "y_probs", "y_t_probs", "attn_w"]
         types = [int, int, int, float, float, float]
-        data = [s.ravel(), species_i.ravel(), seq_idx.ravel(), y.ravel(), y_t_probs.ravel(), attn_w.ravel()]
+        data = [s.ravel(), species_i.ravel(), seq_idx.ravel(), y.ravel(), y_probs.ravel(), y_t_probs.ravel(), attn_w.ravel()]
         if mu_a is not None:
             data.append(mu_a.ravel())
             data.append(sigma_sq_a.ravel())

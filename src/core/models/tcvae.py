@@ -186,7 +186,7 @@ class TCVAE(L.LightningModule):
         content_encoder: omegaconf.DictConfig,
         feature_decoder: omegaconf.DictConfig,
         content_decoder: omegaconf.DictConfig,
-        ar_prior: omegaconf.DictConfig,
+        ar_prior: omegaconf.DictConfig | None = None,
         latent_dim: int = 128,
         frequency_dim: int = 64,
         frame_window_length: int = 192,
@@ -637,7 +637,7 @@ class TCVAE(L.LightningModule):
         x: torch.Tensor,
         x_hat: torch.Tensor,
         q_z: torch.Tensor,
-        q_z_bar: torch.Tensor,
+        q_z_bar: torch.Tensor | None = None,
         x_gen: torch.Tensor | None = None,
         figsize: Tuple[int, int] = (6, 6),
         dpi: int = 75,
@@ -650,15 +650,16 @@ class TCVAE(L.LightningModule):
         x_hats = x_hat.squeeze().cpu().numpy()
         mu, _ = q_z.chunk(2, dim=-1)
         mu = mu.cpu().numpy()
-        mu_bar, _ = q_z_bar.chunk(2, dim=-1)
-        mu_bar = mu_bar.cpu().numpy()
+        if not self.prior_training:
+            mu_bar, _ = q_z_bar.chunk(2, dim=-1)
+            mu_bar = mu_bar.cpu().numpy()
         for i in range(num_samples):
             if self.prior_training:
                 fig, axes = plt.subplots(nrows=3, ncols=2, figsize=figsize, width_ratios=[0.97, 0.03], constrained_layout=True, dpi=dpi)
                 x_gens = x_gen.squeeze().cpu().numpy()
-                mesh = self.front_end.plot(xs[i].T, ax=axes[0, 0], vmin=x.min(), vmax=x.max())
-                mesh = self.front_end.plot(x_hats[i].T, ax=axes[1, 0], vmin=x.min(), vmax=x.max())
-                mesh = self.front_end.plot(x_gens[i].T, ax=axes[2, 0], vmin=x.min(), vmax=x.max())
+                mesh = self.front_end.plot(xs[i].T, ax=axes[0, 0], vmin=x.min(), vmax=x.max(), cmap="Greys")
+                mesh = self.front_end.plot(x_hats[i].T, ax=axes[1, 0], vmin=x.min(), vmax=x.max(), cmap="Greys")
+                mesh = self.front_end.plot(x_gens[i].T, ax=axes[2, 0], vmin=x.min(), vmax=x.max(), cmap="Greys")
                 axes[0, 0].set_title("Original")
                 axes[1, 0].set_title("Reconstruction")
                 axes[2, 0].set_title("Generated")
@@ -668,8 +669,8 @@ class TCVAE(L.LightningModule):
                 figures.append(("spectrograms", fig))
             else:
                 fig, axes = plt.subplots(nrows=4, ncols=2, figsize=figsize, width_ratios=[0.97, 0.03], constrained_layout=True, dpi=dpi)
-                mesh = self.front_end.plot(xs[i].T, ax=axes[0, 0], vmin=x.min(), vmax=x.max())
-                mesh = self.front_end.plot(x_hats[i].T, ax=axes[1, 0], vmin=x.min(), vmax=x.max())
+                mesh = self.front_end.plot(xs[i].T, ax=axes[0, 0], vmin=x.min(), vmax=x.max(), cmap="Greys")
+                mesh = self.front_end.plot(x_hats[i].T, ax=axes[1, 0], vmin=x.min(), vmax=x.max(), cmap="Greys")
                 axes[0, 0].set_title("Original")
                 axes[1, 0].set_title("Reconstruction")
                 fig.colorbar(mesh, cax=axes[0, 1], orientation="vertical")
@@ -684,7 +685,7 @@ class TCVAE(L.LightningModule):
 
         if self.prior_training and not self.training:
             z = self.prior.generate(num_frames=39, token_idx=torch.arange(6, device=self.device))
-            x_gen = self.decode(z)
+            x_gen = self.decode(z, self.frame_dec_depth)
             fig, axes = plt.subplots(nrows=6, ncols=2, figsize=(10, 6), width_ratios=[0.97, 0.03], constrained_layout=True, dpi=dpi)
             x_gen = x_gen.squeeze().cpu().numpy()
             for x_g, axs in zip(x_gen, axes):

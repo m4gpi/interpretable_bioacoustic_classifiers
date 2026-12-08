@@ -52,8 +52,8 @@ class SpeciesScores(L.Callback):
         dataloader_idx: int = 0,
     ) -> None:
         if self.log_every_n_train_epochs is not None and trainer.current_epoch % self.log_every_n_train_epochs == 0:
-            data = pl_module.predict(**outputs)
-            self.train_predictions.append(data.cpu())
+            df = pl_module.predict(**outputs)
+            self.train_predictions.append(df)
 
     def on_train_epoch_end(
         self,
@@ -61,10 +61,7 @@ class SpeciesScores(L.Callback):
         pl_module: L.LightningModule,
     ) -> None:
         if len(self.train_predictions):
-            data = torch.cat(self.train_predictions)
-            df = pd.DataFrame(data=data, columns=["file_i", "species_i", "label", "prob"]).astype({"file_i": int, "species_i": int})
-            species_df = pd.DataFrame(data=zip(pl_module.target_names, torch.arange(pl_module.target_names_enc.size(0)).numpy()), columns=["species_name", "species_i"])
-            df = df.merge(species_df, on="species_i", how="left")
+            df = pd.concat(self.train_predictions).drop_duplicates(subset=["file_i", "species_name"]).rename(columns={"y": "label", "y_probs": "prob"})
             scores = self._on_epoch_end(df, pl_module)
             pl_module.log_dict({
                 f"train/{metric}": value
@@ -81,8 +78,8 @@ class SpeciesScores(L.Callback):
         batch_idx: int,
         dataloader_idx: int = 0,
     ) -> None:
-        data = pl_module.predict(**outputs)
-        self.val_predictions.append(data.cpu())
+        df = pl_module.predict(**outputs)
+        self.val_predictions.append(df)
 
     def on_validation_epoch_end(
         self,
@@ -90,10 +87,7 @@ class SpeciesScores(L.Callback):
         pl_module: L.LightningModule,
     ) -> None:
         if len(self.val_predictions):
-            data = torch.cat(self.val_predictions)
-            df = pd.DataFrame(data=data, columns=["file_i", "species_i", "label", "prob"]).astype({"file_i": int, "species_i": int})
-            species_df = pd.DataFrame(data=zip(pl_module.target_names, torch.arange(pl_module.target_names_enc.size(0)).numpy()), columns=["species_name", "species_i"])
-            df = df.merge(species_df, on="species_i", how="left")
+            df = pd.concat(self.val_predictions).drop_duplicates(subset=["file_i", "species_name"]).rename(columns={"y": "label", "y_probs": "prob"})
             scores = self._on_epoch_end(df, pl_module)
             pl_module.log_dict({
                 f"val/{metric}": value
@@ -112,8 +106,8 @@ class SpeciesScores(L.Callback):
         batch_idx: int,
         dataloader_idx: int = 0,
     ) -> None:
-        data = pl_module.predict(**outputs)
-        self.test_predictions.append(data.cpu())
+        df = pl_module.predict(**outputs)
+        self.test_predictions.append(df)
 
     def on_test_end(
         self,
@@ -121,10 +115,7 @@ class SpeciesScores(L.Callback):
         pl_module: L.LightningModule,
     ) -> None:
         if len(self.test_predictions):
-            data = torch.cat(self.test_predictions)
-            df = pd.DataFrame(data=data, columns=["file_i", "species_i", "label", "prob"]).astype({"file_i": int, "species_i": int})
-            species_df = pd.DataFrame(data=zip(pl_module.target_names, torch.arange(pl_module.target_names_enc.size(0)).numpy()), columns=["species_name", "species_i"])
-            df = df.merge(species_df, on="species_i", how="left")
+            df = pd.concat(self.test_predictions).drop_duplicates(subset=["file_i", "species_name"]).rename(columns={"y": "label", "y_probs": "prob"})
             scores = self._on_epoch_end(df, pl_module)
             results = self._attach_hparams(df, pl_module.hparams)
             # if pl_module.logger is not None and hasattr(pl_module.logger, "experiment"):

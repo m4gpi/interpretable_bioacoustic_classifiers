@@ -28,18 +28,18 @@ callbacks:
     filename: ${model_name}_${scope}
   species_scores:
     _target_: src.core.callbacks.species_scores.SpeciesScores
-    save_dir: ${paths.results_dir}/vae_species_detectors
+    save_dir: ${paths.results_dir}
     model_name: ${model_name}
     scope: ${scope}
     run_id: ${run_id}
     seed: ${seed}
     fold_id: ${data.fold_id}
     log_every_n_train_epochs: 20
-  species_predictions:
-    _target_: src.core.callbacks.species_predictions.SpeciesPredictions
-    save_dir: ${paths.results_dir}
-    model_name: ${model_name}
-    scope: ${scope}
+  # species_predictions:
+  #   _target_: src.core.callbacks.species_predictions.SpeciesPredictions
+  #   save_dir: ${paths.results_dir}
+  #   model_name: ${model_name}
+  #   scope: ${scope}
 
 logger:
   wandb:

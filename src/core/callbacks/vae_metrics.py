@@ -50,7 +50,7 @@ class VAEMetrics(L.Callback):
         dkl = dkl.sum(dim=-1)
         # frame-wise full elbo
         sigma_recon = torch.tensor(pl_module.sigma_x, dtype=torch.float32, device=x_framed.device)
-        nll = (1/2 * (2 * sigma_recon.log() + ((x_framed - x_hat_framed) / sigma_recon).pow(2))).flatten(start_dim=-3).sum(dim=-1).mean()
+        nll = (1/2 * (2 * sigma_recon.log() + ((x_framed - x_hat_framed) / sigma_recon).pow(2))).flatten(start_dim=-3).sum(dim=-1)
         elbo = nll + dkl
         # calculate timestamps
         # TODO: move to front-end
