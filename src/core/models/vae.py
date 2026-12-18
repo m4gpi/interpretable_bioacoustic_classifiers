@@ -130,7 +130,7 @@ class VAE(L.LightningModule):
             q_z = torch.cat([mu_z, log_sigma_sq_z], dim=-1)
         return q_z,
 
-    def decode(self, z: torch.Tensor, frame_depth: int, *args: Any, **kwargs: Any) -> torch.Tensor:
+    def decode(self, z: torch.Tensor, frame_depth: int = -1, *args: Any, **kwargs: Any) -> torch.Tensor:
         bs, seq, ld = z.size()
         frame_depth = len(self.feature_decoder.blocks) if frame_depth == -1 else frame_depth
         U = self.content_decoder(z.flatten(end_dim=-2))
